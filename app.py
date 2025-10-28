@@ -1,5 +1,5 @@
 import streamlit as st
-import fitz
+import fitz  # PyMuPDF
 from PIL import Image, ImageDraw
 import io, os, base64, json
 from huggingface_hub import InferenceClient
@@ -15,7 +15,8 @@ st.title("🧠 VLM-based PDF Layout Analyzer — 2-Pass Refinement")
 # -------------------------------------------------------------
 hf_token = os.getenv("HF_TOKEN")
 if not hf_token:
-    hf_token = st.text_input("🔑 Enter your Hugging Face API token", type="password")
+    st.warning("⚠️ Hugging Face token not found. Please set HF_TOKEN in Streamlit Secrets or your environment.")
+    st.stop()
 
 # -------------------------------------------------------------
 # Utility Functions
@@ -31,16 +32,19 @@ def pdf_to_images(pdf_bytes, dpi=120):
         imgs.append(im)
     return imgs
 
+
 def pil_to_hf_block(img):
     buf = io.BytesIO()
     img.save(buf, format="JPEG", quality=40)
     b64 = base64.b64encode(buf.getvalue()).decode("utf-8")
     return {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}}
 
+
 def run_qwen(msgs, token, model="Qwen/Qwen2.5-VL-72B-Instruct"):
     client = InferenceClient(provider="auto", token=token)
     out = client.chat.completions.create(model=model, messages=msgs, max_tokens=512)
     return out.choices[0].message["content"]
+
 
 def parse_json(txt):
     try:
@@ -50,6 +54,7 @@ def parse_json(txt):
     except Exception:
         pass
     return []
+
 
 def draw_boxes(img, dets):
     im = img.copy()
@@ -67,7 +72,7 @@ def draw_boxes(img, dets):
     return im
 
 # -------------------------------------------------------------
-# Analysis Functions
+# Qwen Analysis Functions
 # -------------------------------------------------------------
 def analyze_layout(img, token):
     msg = [{
@@ -81,6 +86,7 @@ def analyze_layout(img, token):
         ]
     }]
     return run_qwen(msg, token)
+
 
 def refine_region(img, token):
     msg = [{
@@ -105,7 +111,6 @@ docs_dir = "docs"
 os.makedirs(docs_dir, exist_ok=True)
 existing_docs = [f for f in os.listdir(docs_dir) if f.lower().endswith(".pdf")]
 
-# ✅ Upload option first
 source = st.sidebar.radio("Choose document source:", ["Upload new", "Select existing"])
 
 pdf_bytes = None
@@ -120,13 +125,13 @@ if source == "Upload new":
 elif source == "Select existing" and existing_docs:
     selected_doc = st.sidebar.selectbox("📚 Choose an existing document:", existing_docs)
     if st.sidebar.button("📂 Load Document"):
-        st.session_state.clear()  # ✅ Reset previous session state
+        st.session_state.clear()
         with open(os.path.join(docs_dir, selected_doc), "rb") as f:
             pdf_bytes = f.read()
         selected_doc_name = selected_doc
 
 # -------------------------------------------------------------
-# Main Layout Analyzer
+# Main App Logic
 # -------------------------------------------------------------
 if pdf_bytes and hf_token:
     st.success(f"✅ Loaded: {selected_doc_name}")
@@ -139,12 +144,12 @@ if pdf_bytes and hf_token:
         col1, col2 = st.columns([1, 1])
 
         with col1:
-            st.image(page, caption=f"Original Page {i}", use_column_width=True)
+            st.image(page, caption=f"Original Page {i}", use_container_width=True)
 
         with col2:
             key_dets = f"dets_{i}"
 
-            # Pass 1 — Layout detection
+            # Pass 1: Layout detection
             if st.button(f"🎯 Run Pass 1 (Detect Layout) — Page {i}", key=f"p1_{i}"):
                 with st.spinner("Running Qwen Pass 1..."):
                     raw = analyze_layout(page, hf_token)
@@ -154,7 +159,7 @@ if pdf_bytes and hf_token:
             dets = st.session_state.get(key_dets, [])
             if dets:
                 ann1 = draw_boxes(page, dets)
-                st.image(ann1, caption="🩵 Pass 1 — Detected Layout", use_column_width=True)
+                st.image(ann1, caption="🩵 Pass 1 — Detected Layout", use_container_width=True)
                 with st.expander(f"📦 Pass 1 JSON — Page {i}"):
                     st.json(dets)
 
@@ -170,7 +175,7 @@ if pdf_bytes and hf_token:
                         x1, y1, x2, y2 = det["bbox"]
                         w, h = page.size
 
-                        # ✅ Reduced width padding, increased height padding
+                        # Reduced width padding, increased height padding
                         pad_x = int((x2 - x1) * 0.10)
                         pad_top = int((y2 - y1) * 0.25)
                         pad_bottom = int((y2 - y1) * 0.25)
@@ -205,7 +210,7 @@ if pdf_bytes and hf_token:
                         dets.append(refined_det)
                         st.session_state[key_dets] = dets
                         ann2 = draw_boxes(page, dets)
-                        st.image(ann2, caption="💚 Pass 2 — Refined Region (Expanded Boundaries)", use_column_width=True)
+                        st.image(ann2, caption="💚 Pass 2 — Refined Region (Expanded Boundaries)", use_container_width=True)
                         with st.expander(f"📦 Pass 2 JSON — Page {i}"):
                             st.json(dets)
                 else:
@@ -213,12 +218,13 @@ if pdf_bytes and hf_token:
         st.markdown("---")
 
 else:
-    st.info("👆 Upload or select a PDF and enter your Hugging Face token to begin.")
+    st.info("👆 Upload or select a PDF for layout analysis")
 
 st.markdown("""
 ---
 ### 🧠 Notes
-- “Upload new” now appears **above** “Select existing”.
-- For existing docs, click **📂 Load Document** to start — it clears previous state automatically.
-- Pass 2 uses **reduced width padding (10%)** and **increased vertical padding (25%)** to include chart titles and x-axis labels.
+- Pass 2 uses **reduced width padding (10%)** and **increased height padding (25%)** to capture titles and x-axis labels.  
+- “Upload new” appears above “Select existing”.  
+- Loading a new document resets previous session data.  
+- Hugging Face token must be set securely as `HF_TOKEN` in secrets or environment.
 """)
